@@ -1,0 +1,70 @@
+//@version=5
+strategy("60-Day High Break Sell Strategy", overlay=true,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=10,
+     initial_capital=10000,
+     commission_type=strategy.commission.percent,
+     commission_value=0.1)
+
+// ─── Inputs ───────────────────────────────────────────────────────────────────
+lookback = input.int(60,   "Lookback Period (bars)",  minval=1,  group="Strategy")
+sl_pct   = input.float(2.0, "Stop Loss %",            minval=0.1, step=0.1, group="Risk")
+tp_pct   = input.float(4.0, "Take Profit %",          minval=0.1, step=0.1, group="Risk")
+
+// ─── Core Logic ───────────────────────────────────────────────────────────────
+// Rolling 60-bar high
+rolling_high = ta.highest(high, lookback)
+
+// A bar qualifies as the 60-bar swing high when its high equals the rolling max
+is_60bar_high = high == rolling_high
+
+// Condition 1: current bar breaks the previous bar's high ("yesterday's high")
+breaks_prev_high = high > high[1]
+
+// Condition 2: the bar exactly 2 bars ago was the highest bar over the lookback window
+two_bars_ago_was_60high = is_60bar_high[2]
+
+// ─── Sell Signal ──────────────────────────────────────────────────────────────
+//   • Price breaks prior bar's high (false breakout / exhaustion move up)
+//   • But the real 60-day peak was 2 bars ago → momentum has already rolled over
+sell_signal = breaks_prev_high and two_bars_ago_was_60high
+
+// ─── Strategy Execution ───────────────────────────────────────────────────────
+if sell_signal and strategy.position_size == 0
+    strategy.entry("Short", strategy.short, comment="SELL")
+    strategy.exit("SL/TP", from_entry="Short",
+         stop  = close * (1 + sl_pct / 100),
+         limit = close * (1 - tp_pct / 100))
+
+// ─── Visuals ──────────────────────────────────────────────────────────────────
+// Rolling 60-bar high line
+plot(rolling_high, "60-Bar Rolling High", color.new(color.orange, 40), linewidth=1)
+
+// Circle on every bar that WAS the 60-bar high at that moment
+plotshape(is_60bar_high, "60-Bar High Bar",
+     shape.circle, location.abovebar, color.new(color.orange, 0), size=size.tiny)
+
+// Red triangle on the sell entry bar
+plotshape(sell_signal, "Sell Entry",
+     shape.triangledown, location.abovebar, color.new(color.red, 0), size=size.normal)
+
+// Subtle red background tint on signal bar
+bgcolor(sell_signal ? color.new(color.red, 80) : na)
+
+// ─── Info Table ───────────────────────────────────────────────────────────────
+var table info = table.new(position.top_right, 2, 4,
+     border_width=1, border_color=color.gray,
+     bgcolor=color.new(color.white, 10))
+
+if barstate.islast
+    table.cell(info, 0, 0, "Parameter",  text_color=color.gray,  text_size=size.small)
+    table.cell(info, 1, 0, "Value",      text_color=color.gray,  text_size=size.small)
+    table.cell(info, 0, 1, "Lookback",   text_color=color.white, text_size=size.small)
+    table.cell(info, 1, 1, str.tostring(lookback) + " bars",
+               text_color=color.orange, text_size=size.small)
+    table.cell(info, 0, 2, "Stop Loss",  text_color=color.white, text_size=size.small)
+    table.cell(info, 1, 2, str.tostring(sl_pct) + "%",
+               text_color=color.red,    text_size=size.small)
+    table.cell(info, 0, 3, "Take Profit", text_color=color.white, text_size=size.small)
+    table.cell(info, 1, 3, str.tostring(tp_pct) + "%",
+               text_color=color.green,  text_size=size.small)
