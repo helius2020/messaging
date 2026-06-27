@@ -1,70 +1,185 @@
 //@version=5
 strategy("60-Day High Break Sell Strategy", overlay=true,
-     default_qty_type=strategy.percent_of_equity,
-     default_qty_value=10,
-     initial_capital=10000,
-     commission_type=strategy.commission.percent,
-     commission_value=0.1)
+     default_qty_type  = strategy.percent_of_equity,
+     default_qty_value = 10,
+     initial_capital   = 10000,
+     commission_type   = strategy.commission.percent,
+     commission_value  = 0.1,
+     slippage          = 1,
+     calc_on_every_tick = false)
 
-// ─── Inputs ───────────────────────────────────────────────────────────────────
-lookback = input.int(60,   "Lookback Period (bars)",  minval=1,  group="Strategy")
-sl_pct   = input.float(2.0, "Stop Loss %",            minval=0.1, step=0.1, group="Risk")
-tp_pct   = input.float(4.0, "Take Profit %",          minval=0.1, step=0.1, group="Risk")
+// ════════════════════════════════════════════════════════════════════════════════
+// INPUTS
+// ════════════════════════════════════════════════════════════════════════════════
+grp_strat = "Strategy"
+grp_risk  = "Risk Management"
+grp_bt    = "Backtest Date Range"
+grp_vis   = "Visuals"
 
-// ─── Core Logic ───────────────────────────────────────────────────────────────
-// Rolling 60-bar high
+lookback = input.int  (60,    "Lookback Period (bars)", minval=1,   group=grp_strat)
+sl_pct   = input.float(2.0,   "Stop Loss %",            minval=0.1, step=0.1, group=grp_risk)
+tp_pct   = input.float(4.0,   "Take Profit %",          minval=0.1, step=0.1, group=grp_risk)
+
+use_dates  = input.bool (true,              "Filter by Date Range",  group=grp_bt)
+start_date = input.time (timestamp("2020-01-01"), "Start Date",      group=grp_bt)
+end_date   = input.time (timestamp("2025-12-31"), "End Date",        group=grp_bt)
+
+show_60high_line   = input.bool(true,  "Show 60-Bar High Line",    group=grp_vis)
+show_60high_dots   = input.bool(true,  "Show 60-Bar High Markers", group=grp_vis)
+show_bg            = input.bool(true,  "Highlight Signal Bars",    group=grp_vis)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// DATE FILTER
+// ════════════════════════════════════════════════════════════════════════════════
+in_range = not use_dates or (time >= start_date and time <= end_date)
+
+// ════════════════════════════════════════════════════════════════════════════════
+// CORE LOGIC
+// ════════════════════════════════════════════════════════════════════════════════
 rolling_high = ta.highest(high, lookback)
 
-// A bar qualifies as the 60-bar swing high when its high equals the rolling max
+// Bar is the 60-bar swing high if its high equals the rolling max
 is_60bar_high = high == rolling_high
 
-// Condition 1: current bar breaks the previous bar's high ("yesterday's high")
+// Condition 1: current bar breaks the prior bar's high (yesterday's high)
 breaks_prev_high = high > high[1]
 
-// Condition 2: the bar exactly 2 bars ago was the highest bar over the lookback window
+// Condition 2: bar 2 bars ago was the 60-bar high
 two_bars_ago_was_60high = is_60bar_high[2]
 
-// ─── Sell Signal ──────────────────────────────────────────────────────────────
-//   • Price breaks prior bar's high (false breakout / exhaustion move up)
-//   • But the real 60-day peak was 2 bars ago → momentum has already rolled over
-sell_signal = breaks_prev_high and two_bars_ago_was_60high
+// ════════════════════════════════════════════════════════════════════════════════
+// SELL SIGNAL
+//   Logic: price pokes above the prior bar's high, but the true 60-day peak
+//   already printed 2 bars ago — exhaustion/false-breakout short setup.
+// ════════════════════════════════════════════════════════════════════════════════
+sell_signal = breaks_prev_high and two_bars_ago_was_60high and in_range
 
-// ─── Strategy Execution ───────────────────────────────────────────────────────
+// ════════════════════════════════════════════════════════════════════════════════
+// STRATEGY EXECUTION
+// ════════════════════════════════════════════════════════════════════════════════
 if sell_signal and strategy.position_size == 0
     strategy.entry("Short", strategy.short, comment="SELL")
     strategy.exit("SL/TP", from_entry="Short",
          stop  = close * (1 + sl_pct / 100),
          limit = close * (1 - tp_pct / 100))
 
-// ─── Visuals ──────────────────────────────────────────────────────────────────
-// Rolling 60-bar high line
-plot(rolling_high, "60-Bar Rolling High", color.new(color.orange, 40), linewidth=1)
+// ════════════════════════════════════════════════════════════════════════════════
+// PERFORMANCE METRICS  (calculated from strategy.* built-ins)
+// ════════════════════════════════════════════════════════════════════════════════
+total_trades  = strategy.closedtrades
+winning       = strategy.wintrades
+losing        = strategy.losstrades
+win_rate      = total_trades > 0 ? (winning / total_trades) * 100 : 0.0
 
-// Circle on every bar that WAS the 60-bar high at that moment
-plotshape(is_60bar_high, "60-Bar High Bar",
+gross_profit  = strategy.grossprofit
+gross_loss    = strategy.grossloss
+profit_factor = gross_loss != 0 ? math.abs(gross_profit / gross_loss) : na
+
+net_profit    = strategy.netprofit
+net_pct       = (net_profit / strategy.initial_capital) * 100
+max_dd        = strategy.max_drawdown
+max_dd_pct    = strategy.max_drawdown_percent
+
+avg_win       = winning > 0 ? gross_profit  / winning : 0.0
+avg_loss      = losing  > 0 ? gross_loss    / losing  : 0.0
+rr_actual     = avg_loss != 0 ? math.abs(avg_win / avg_loss) : na
+
+// Equity curve (plot on separate pane via explicit scale)
+equity = strategy.equity
+
+// ════════════════════════════════════════════════════════════════════════════════
+// VISUALS — CHART OVERLAYS
+// ════════════════════════════════════════════════════════════════════════════════
+plot(show_60high_line ? rolling_high : na,
+     "60-Bar Rolling High", color.new(color.orange, 40), linewidth=1)
+
+plotshape(show_60high_dots and is_60bar_high, "60-Bar High Marker",
      shape.circle, location.abovebar, color.new(color.orange, 0), size=size.tiny)
 
-// Red triangle on the sell entry bar
 plotshape(sell_signal, "Sell Entry",
      shape.triangledown, location.abovebar, color.new(color.red, 0), size=size.normal)
 
-// Subtle red background tint on signal bar
-bgcolor(sell_signal ? color.new(color.red, 80) : na)
+plotshape(sell_signal, "Sell Label",
+     shape.labeldown, location.abovebar, color.new(color.red, 20), size=size.small,
+     text="SELL", textcolor=color.white)
 
-// ─── Info Table ───────────────────────────────────────────────────────────────
-var table info = table.new(position.top_right, 2, 4,
-     border_width=1, border_color=color.gray,
-     bgcolor=color.new(color.white, 10))
+bgcolor(show_bg and sell_signal ? color.new(color.red, 80) : na,
+     title="Signal Bar Background")
+
+// ════════════════════════════════════════════════════════════════════════════════
+// PERFORMANCE DASHBOARD TABLE
+// ════════════════════════════════════════════════════════════════════════════════
+var table dash = table.new(position.top_right, 2, 13,
+     border_width   = 1,
+     border_color   = color.new(color.gray, 60),
+     frame_width    = 1,
+     frame_color    = color.new(color.gray, 40),
+     bgcolor        = color.new(color.black, 20))
+
+f_cell(col, row, txt, tc) =>
+    table.cell(dash, col, row, txt, text_color=tc, text_size=size.small,
+         bgcolor=color.new(color.black, 40))
+
+f_val(col, row, txt, positive) =>
+    clr = positive ? color.new(color.lime, 0) : color.new(color.red, 0)
+    table.cell(dash, col, row, txt, text_color=clr, text_size=size.small,
+         bgcolor=color.new(color.black, 50))
 
 if barstate.islast
-    table.cell(info, 0, 0, "Parameter",  text_color=color.gray,  text_size=size.small)
-    table.cell(info, 1, 0, "Value",      text_color=color.gray,  text_size=size.small)
-    table.cell(info, 0, 1, "Lookback",   text_color=color.white, text_size=size.small)
-    table.cell(info, 1, 1, str.tostring(lookback) + " bars",
-               text_color=color.orange, text_size=size.small)
-    table.cell(info, 0, 2, "Stop Loss",  text_color=color.white, text_size=size.small)
-    table.cell(info, 1, 2, str.tostring(sl_pct) + "%",
-               text_color=color.red,    text_size=size.small)
-    table.cell(info, 0, 3, "Take Profit", text_color=color.white, text_size=size.small)
-    table.cell(info, 1, 3, str.tostring(tp_pct) + "%",
-               text_color=color.green,  text_size=size.small)
+    // Header
+    table.cell(dash, 0, 0, "STRATEGY TESTER", text_color=color.white,
+         text_size=size.small, bgcolor=color.new(color.navy, 20), text_halign=text.align_center)
+    table.cell(dash, 1, 0, "60-Day High Sell", text_color=color.orange,
+         text_size=size.small, bgcolor=color.new(color.navy, 20), text_halign=text.align_center)
+
+    // Net Profit
+    f_cell(0, 1, "Net Profit",    color.silver)
+    f_val (1, 1, "$" + str.tostring(math.round(net_profit, 2)) +
+         "  (" + str.tostring(math.round(net_pct, 2)) + "%)", net_profit >= 0)
+
+    // Total Trades
+    f_cell(0, 2, "Total Trades",  color.silver)
+    f_cell(1, 2, str.tostring(total_trades), color.white)
+
+    // Win Rate
+    f_cell(0, 3, "Win Rate",      color.silver)
+    f_val (1, 3, str.tostring(math.round(win_rate, 1)) + "%"
+         + "  (" + str.tostring(winning) + "W / " + str.tostring(losing) + "L)",
+         win_rate >= 50)
+
+    // Profit Factor
+    f_cell(0, 4, "Profit Factor", color.silver)
+    f_val (1, 4, na(profit_factor) ? "N/A" : str.tostring(math.round(profit_factor, 2)),
+         not na(profit_factor) and profit_factor >= 1)
+
+    // Avg Win / Avg Loss
+    f_cell(0, 5, "Avg Win",       color.silver)
+    f_val (1, 5, "$" + str.tostring(math.round(avg_win, 2)), avg_win >= 0)
+
+    f_cell(0, 6, "Avg Loss",      color.silver)
+    f_val (1, 6, "$" + str.tostring(math.round(avg_loss, 2)), avg_loss >= 0)
+
+    // Actual R:R
+    f_cell(0, 7, "Actual R:R",    color.silver)
+    f_val (1, 7, na(rr_actual) ? "N/A" : str.tostring(math.round(rr_actual, 2)) + ":1",
+         not na(rr_actual) and rr_actual >= 1)
+
+    // Max Drawdown
+    f_cell(0, 8, "Max Drawdown",  color.silver)
+    f_val (1, 8, "$" + str.tostring(math.round(max_dd, 2)) +
+         "  (" + str.tostring(math.round(max_dd_pct, 2)) + "%)", false)
+
+    // Gross Profit / Loss
+    f_cell(0, 9,  "Gross Profit", color.silver)
+    f_val (1, 9,  "$" + str.tostring(math.round(gross_profit, 2)), true)
+
+    f_cell(0, 10, "Gross Loss",   color.silver)
+    f_val (1, 10, "$" + str.tostring(math.round(gross_loss, 2)), false)
+
+    // Settings reminder
+    f_cell(0, 11, "─── Settings ───", color.new(color.gray, 30))
+    f_cell(1, 11, "",                 color.new(color.gray, 30))
+
+    f_cell(0, 12, "SL / TP",      color.silver)
+    f_cell(1, 12, str.tostring(sl_pct) + "% / " + str.tostring(tp_pct) + "%",
+         color.new(color.yellow, 0))
